@@ -1,0 +1,22 @@
+{
+  "name": "visual-media-search",
+  "version": "0.1.0",
+  "description": "MCP App: interactive anime/manga poster grid inside Claude (AniList)",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "ENABLE_PREVIEW=1 node src/server.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,237 @@
+// Visual Media Search — MCP App (MCP Apps extension, spec 2026-01-26).
+// Renders anime / manga / manhwa / manhua / light-novel results as an
+// interactive poster grid inside Claude, with source attribution and links.
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
+import express from "express";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { z } from "zod";
+import * as anilist from "./providers/anilist.mjs";
+
+const require = createRequire(import.meta.url);
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const WIDGET_URI = "ui://visual-media-search/grid.html";
+
+// Hosts we are willing to fetch posters from (SSRF guard). Add new providers' CDNs here.
+const IMAGE_HOSTS = new Set([...anilist.ANILIST_IMAGE_HOSTS, "cdn.myanimelist.net"]);
+
+// ---------- widget HTML with the ext-apps bundle inlined (iframe CSP blocks CDNs) ----------
+const bundle = readFileSync(require.resolve("@modelcontextprotocol/ext-apps/app-with-deps"), "utf8")
+  .replace(/export\{([^}]+)\};?\s*$/, (_, body) =>
+    "globalThis.ExtApps={" + body.split(",").map((p) => {
+      const [local, exported] = p.split(" as ").map((s) => s.trim());
+      return `${exported ?? local}:${local}`;
+    }).join(",") + "};");
+const widgetTemplate = readFileSync(path.join(ROOT, "widgets", "grid.html"), "utf8");
+const widgetHtml = widgetTemplate.replace("/*__EXT_APPS_BUNDLE__*/", () => bundle);
+
+// ---------- small caches ----------
+const posterCache = new Map(); // url -> data URL
+const POSTER_CACHE_MAX = 500;
+
+async function toDataUrl(url) {
+  if (posterCache.has(url)) return posterCache.get(url);
+  let host;
+  try { host = new URL(url).hostname; } catch { return null; }
+  if (!IMAGE_HOSTS.has(host)) return null;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 85_000) return null; // keep each tool result well under the host's ~150k-char cap
+    const mime = res.headers.get("content-type") ?? "image/jpeg";
+    const dataUrl = `data:${mime};base64,${buf.toString("base64")}`;
+    if (posterCache.size >= POSTER_CACHE_MAX) posterCache.delete(posterCache.keys().next().value);
+    posterCache.set(url, dataUrl);
+    return dataUrl;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- result shaping ----------
+const MAX_PAYLOAD = 120_000;
+
+function summaryForModel(cards, missing) {
+  const lines = cards.map((c, i) => {
+    const eps = c.total || c.released
+      ? ` | ${c.unit === "ep" ? "eps" : "ch"} ${c.released ?? "?"}/${c.total ?? "?"}`
+      : "";
+    return `${i + 1}. ${c.title}${c.altTitle ? ` (${c.altTitle})` : ""} | ${c.year ?? "?"} ${c.season ?? ""} ${c.format ?? ""} | ${c.status}` +
+      ` | score ${c.score ?? "n/a"}${eps} | anilist:${c.id}${c.malId ? ` mal:${c.malId}` : ""}` +
+      (c.genres?.length ? ` | ${c.genres.slice(0, 4).join(", ")}` : "");
+  });
+  let text = `Shown to the user as a poster grid (${cards.length} titles, data and posters from AniList):\n` + lines.join("\n");
+  if (missing?.length) text += `\nNot found: ${missing.join("; ")}`;
+  return text;
+}
+
+function buildResult(heading, cards, extra = {}) {
+  let payload = { heading, cards, ...extra };
+  if (JSON.stringify(payload).length > MAX_PAYLOAD) {
+    payload.cards = cards.map((c) => ({ ...c, description: c.description.slice(0, 300) }));
+  }
+  return {
+    content: [{ type: "text", text: summaryForModel(payload.cards, extra.missing) }],
+    structuredContent: payload,
+  };
+}
+
+// ---------- MCP server ----------
+const KIND = z.enum(["anime", "manga", "manhwa", "manhua", "light_novel"]);
+
+function createServer() {
+  const server = new McpServer({ name: "visual-media-search", version: "0.1.0" });
+
+  registerAppTool(server, "show_media_cards", {
+    title: "Show media poster cards",
+    description:
+      "Display a hand-picked list of titles as an interactive poster grid in the chat " +
+      "(poster, title, year, score, episodes/chapters released vs total, synopsis, links to AniList and MyAnimeList). " +
+      "Use this AFTER you have chosen titles that match the user's criteria. Identify each item by AniList id, " +
+      "MyAnimeList id (malId) or exact title; prefer ids. Put a short reason in `note` (in the user's language) " +
+      "explaining why the title fits — it is shown on the card.",
+    annotations: { title: "Show media cards", readOnlyHint: true, openWorldHint: true },
+    inputSchema: {
+      heading: z.string().max(120).optional().describe("Grid heading, in the user's language"),
+      kind: KIND.default("anime").describe("Media kind of all items"),
+      items: z.array(z.object({
+        id: z.number().int().optional().describe("AniList id"),
+        malId: z.number().int().optional().describe("MyAnimeList id"),
+        title: z.string().optional().describe("Title to search if no id is known"),
+        note: z.string().max(240).optional().describe("Why this title was picked"),
+      })).min(1).max(40),
+    },
+    _meta: { ui: { resourceUri: WIDGET_URI } },
+  }, async ({ heading, kind, items }) => {
+    const { cards, missing } = await anilist.resolve(items, kind);
+    return buildResult(heading ?? "Подборка", cards, { missing });
+  });
+
+  registerAppTool(server, "search_media", {
+    title: "Search media with posters",
+    description:
+      "Search AniList for anime, manga, manhwa, manhua or light novels with filters and show results " +
+      "as an interactive poster grid in the chat. Supports text query, years, genres, tags (e.g. 'Isekai', " +
+      "'Reincarnation'), status, minimum score and minimum released episodes/chapters. " +
+      "For curated recommendations, search first, choose the best fits yourself, then call show_media_cards.",
+    annotations: { title: "Search media", readOnlyHint: true, openWorldHint: true },
+    inputSchema: {
+      query: z.string().optional().describe("Free-text title search"),
+      kind: KIND.default("anime"),
+      yearFrom: z.number().int().optional(),
+      yearTo: z.number().int().optional(),
+      genres: z.array(z.string()).optional().describe("AniList genres, e.g. Action, Fantasy, Romance"),
+      tags: z.array(z.string()).optional().describe("AniList tags, e.g. Isekai, Reincarnation, Revenge"),
+      statuses: z.array(z.enum(["FINISHED", "RELEASING", "NOT_YET_RELEASED", "CANCELLED", "HIATUS"])).optional(),
+      minScore: z.number().min(0).max(10).optional().describe("Minimum score on a 0–10 scale"),
+      minReleased: z.number().int().optional().describe("Minimum episodes (anime) or chapters already released"),
+      sort: z.enum(["popularity", "score", "trending", "newest", "relevance"]).optional(),
+      limit: z.number().int().min(1).max(40).default(20),
+      heading: z.string().max(120).optional(),
+    },
+    _meta: { ui: { resourceUri: WIDGET_URI } },
+  }, async (args) => {
+    const cards = await anilist.search(args);
+    return buildResult(args.heading ?? (args.query ? `Поиск: ${args.query}` : "Результаты поиска"), cards);
+  });
+
+  // Widget-only helper: posters are fetched server-side and returned as data: URLs,
+  // because Claude's iframe CSP does not reliably allow remote images.
+  registerAppTool(server, "get_posters", {
+    title: "Get posters",
+    description: "Internal: fetch poster images for the grid widget as data URLs.",
+    annotations: { readOnlyHint: true },
+    inputSchema: { urls: z.array(z.string().url()).min(1).max(2) },
+    _meta: { ui: { resourceUri: WIDGET_URI, visibility: ["app"] } },
+  }, async ({ urls }) => {
+    const entries = await Promise.all(urls.map(async (u) => [u, await toDataUrl(u)]));
+    const images = Object.fromEntries(entries.filter(([, v]) => v));
+    return { content: [{ type: "text", text: `${Object.keys(images).length} posters` }], structuredContent: { images } };
+  });
+
+  registerAppResource(server, "Media poster grid", WIDGET_URI, {
+    description: "Interactive poster grid for media search results",
+  }, async () => ({
+    contents: [{
+      uri: WIDGET_URI,
+      mimeType: RESOURCE_MIME_TYPE,
+      text: widgetHtml,
+      _meta: {
+        ui: {
+          prefersBorder: true,
+          // Fallback if inlined data URLs fail: allow posters straight from the providers' CDNs.
+          csp: { resourceDomains: [...IMAGE_HOSTS].map((h) => `https://${h}`) },
+        },
+      },
+    }],
+  }));
+
+  return server;
+}
+
+// ---------- HTTP ----------
+const app = express();
+app.use(express.json({ limit: "1mb" }));
+app.set("trust proxy", true);
+
+const TOKEN = process.env.ACCESS_TOKEN;
+function auth(req, res, next) {
+  if (!TOKEN) return next();
+  const h = req.get("authorization") || "";
+  const key = req.get("x-api-key") || (h.startsWith("Bearer ") ? h.slice(7) : "") || req.query.key;
+  if (key === TOKEN) return next();
+  res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized" }, id: null });
+}
+
+app.get("/", (_req, res) => res.type("text").send("Visual Media Search MCP server. Endpoint: POST /mcp"));
+app.get("/health", (_req, res) => res.json({ ok: true }));
+
+app.post("/mcp", auth, async (req, res) => {
+  const server = createServer();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  res.on("close", () => { transport.close(); server.close(); });
+  try {
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: String(e) }, id: null });
+  }
+});
+app.get("/mcp", (_req, res) => res.status(405).set("Allow", "POST").send("Method Not Allowed"));
+app.delete("/mcp", (_req, res) => res.status(405).set("Allow", "POST").send("Method Not Allowed"));
+
+// Dev-only preview: renders the widget in a normal browser with a fake host shim.
+if (process.env.ENABLE_PREVIEW === "1") {
+  app.get("/widget-preview", async (req, res) => {
+    const kind = req.query.kind || "anime";
+    const cards = req.query.q ? await anilist.search({ query: req.query.q, kind, limit: 12 })
+      : await anilist.search({ kind, tags: ["Isekai"], yearFrom: 2025, sort: "score", limit: 12 });
+    const payload = JSON.stringify({ heading: "Preview", cards });
+    const shim = `globalThis.ExtApps={applyHostStyleVariables:()=>{},App:class{
+      constructor(){} async connect(){setTimeout(()=>this.ontoolresult?.({content:[],structuredContent:${payload}}),50)}
+      getHostContext(){return{theme:new URLSearchParams(location.search).get("theme")||"light"}}
+      sendMessage(m){console.log("sendMessage",JSON.stringify(m))} updateModelContext(){}
+      async callServerTool({arguments:a}){const r=await fetch("/preview-posters",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(a)});return {structuredContent:await r.json()}}
+      openLink({url}){console.log("openLink",url)} }};`;
+    res.type("html").send(widgetTemplate.replace("/*__EXT_APPS_BUNDLE__*/", shim));
+  });
+  app.post("/preview-posters", async (req, res) => {
+    const entries = await Promise.all(req.body.urls.map(async (u) => [u, await toDataUrl(u)]));
+    res.json({ images: Object.fromEntries(entries.filter(([, v]) => v)) });
+  });
+}
+
+export default app;
+
+// On Vercel the app is served as a serverless function (api/index.mjs); elsewhere run a normal HTTP server.
+if (!process.env.VERCEL) {
+  const PORT = Number(process.env.PORT ?? 3000);
+  app.listen(PORT, () => console.log(`visual-media-search listening on :${PORT}`));
+}
