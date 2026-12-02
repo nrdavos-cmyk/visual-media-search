@@ -155,7 +155,7 @@ function render() {
     el.innerHTML = `
       <div class="poster" title="Открыть ${esc(c.links?.[0]?.label ?? "")}">
         <div class="ph">${esc(c.title)}</div>
-        <img alt="${esc(c.title)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" width="230" height="345" />
+        <img alt="${esc(c.title)}" referrerpolicy="no-referrer" decoding="async" width="230" height="345" />
         ${c.score != null ? `<span class="badge score">★ ${c.score.toFixed(1)}</span>` : ""}
         ${units ? `<span class="badge eps">${esc(units)}</span>` : ""}
         ${c.status === "RELEASING" ? `<span class="badge live">выходит</span>` : ""}
