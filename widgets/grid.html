@@ -82,9 +82,14 @@ const FORMAT = { TV: "TV", TV_SHORT: "TV-short", MOVIE: "Фильм", SPECIAL: "
   MUSIC: "Клип", MANGA: "Манга", NOVEL: "Ранобэ", ONE_SHOT: "Ваншот" };
 const SEASON = { WINTER: "зима", SPRING: "весна", SUMMER: "лето", FALL: "осень" };
 const STATUS = { FINISHED: "завершён", RELEASING: "выходит", NOT_YET_RELEASED: "анонс", CANCELLED: "отменён", HIATUS: "пауза" };
-const SOURCES = { anilist: { name: "AniList", url: "https://anilist.co" } };
+const SOURCES = {
+  anilist: { name: "AniList", url: "https://anilist.co" },
+  tvmaze: { name: "TVmaze", url: "https://www.tvmaze.com", note: "данные TVmaze по лицензии CC BY-SA" },
+  tmdb: { name: "TMDB", url: "https://www.themoviedb.org", note: "This product uses the TMDB API but is not endorsed or certified by TMDB" },
+  openlibrary: { name: "Open Library", url: "https://openlibrary.org" },
+};
 
-const app = new App({ name: "VisualMediaSearch", version: "0.1.0" }, {}, { autoResize: true });
+const app = new App({ name: "VisualMediaSearch", version: "0.2.0" }, {}, { autoResize: true });
 let state = { heading: "", cards: [] };
 const posters = new Map(); // url -> data URL (or "" if failed)
 
@@ -101,7 +106,7 @@ function applyHostContext(ctx) {
 function scoreClass(s) { return s == null ? "" : s >= 7.5 ? "s-good" : s >= 6.5 ? "s-mid" : "s-low"; }
 
 function unitsText(c) {
-  const u = c.unit === "ep" ? "эп." : "гл.";
+  const u = { ep: "эп.", ch: "гл.", min: "мин", pages: "стр." }[c.unit] ?? c.unit;
   if (c.released != null && c.total != null && c.released !== c.total) return `${c.released}/${c.total} ${u}`;
   if (c.total != null) return `${c.total} ${u}`;
   if (c.released != null) return `${c.released} ${u}`;
@@ -164,6 +169,7 @@ function render() {
   const srcs = [...new Set(cards.map((c) => c.source))].map((s) => SOURCES[s] ?? { name: s });
   $("footer").innerHTML = `Данные и постеры: ${srcs.map((s, i) => `<a data-src="${i}">${esc(s.name)}</a>`).join(", ")}. ` +
     `Постеры © их правообладатели; показаны для ознакомления со ссылкой на источник.` +
+    srcs.filter((s) => s.note).map((s) => ` ${esc(s.note)}.`).join("") +
     (missing?.length ? `<br>Не найдено: ${esc(missing.join("; "))}` : "");
   $("footer").querySelectorAll("[data-src]").forEach((a) => a.addEventListener("click", () => open(srcs[+a.dataset.src].url)));
   loadPosters();

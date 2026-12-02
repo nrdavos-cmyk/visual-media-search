@@ -15,7 +15,7 @@ A remote MCP server with an **MCP Apps** UI (`text/html;profile=mcp-app`). Claud
 shows an interactive poster grid: poster, title, year, score, released/total episodes or chapters, synopsis,
 Claude's reason for picking the title, and buttons that open the title on AniList / MyAnimeList.
 
-Data and posters come from the official public **AniList GraphQL API** (non-commercial use, no mass collection).
+Data and posters come from official public APIs (AniList, TMDB, TVmaze, Open Library) within their terms.
 Every grid credits the source and links back to the original page.
 
 ## Tools
@@ -26,7 +26,12 @@ Every grid credits the source and links back to the original page.
 | `search_media` | Claude | Filtered search (query, years, genres, tags, status, min score, min released eps) → grid |
 | `get_posters` | widget only (`visibility: ["app"]`) | Fetches posters server-side as `data:` URLs (allowlisted CDNs only) |
 
-Kinds: `anime`, `manga`, `manhwa`, `manhua`, `light_novel`.
+| Kind | Source | Key |
+|---|---|---|
+| `anime`, `manga`, `manhwa`, `manhua`, `light_novel` | AniList GraphQL API | none |
+| `series` | TMDB if `TMDB_API_KEY` is set, otherwise TVmaze (CC BY-SA) | optional |
+| `movie` | TMDB | `TMDB_API_KEY` (free) |
+| `book` | Open Library | none |
 
 ## Run locally
 
@@ -53,4 +58,4 @@ If `ACCESS_TOKEN` is set, add it under **Request headers** as `x-api-key`.
 Add a provider in `src/providers/` that returns the same card shape as `anilist.toCard()`
 (`source, id, title, year, score, unit, total, released, description, poster, links[], attribution`),
 add its image CDN to `IMAGE_HOSTS` in `src/server.mjs`, and register it in the tools.
-Candidates: TMDB (films/series, free API key, attribution required), Open Library (books, covers API).
+Ideas: RAWG/IGDB (games), Google Books, ComicVine (western comics).

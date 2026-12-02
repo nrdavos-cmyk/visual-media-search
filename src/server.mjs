@@ -12,13 +12,26 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { z } from "zod";
 import * as anilist from "./providers/anilist.mjs";
+import * as tvmaze from "./providers/tvmaze.mjs";
+import * as tmdb from "./providers/tmdb.mjs";
+import * as openlibrary from "./providers/openlibrary.mjs";
+
+// kind -> provider. Series use TMDB when a key is configured, otherwise TVmaze (no key needed).
+function providerFor(kind) {
+  if (["anime", "manga", "manhwa", "manhua", "light_novel"].includes(kind)) return anilist;
+  if (kind === "movie") return tmdb;
+  if (kind === "series") return tmdb.enabled() ? tmdb : tvmaze;
+  if (kind === "book") return openlibrary;
+  throw new Error(`Unknown kind: ${kind}`);
+}
 
 const require = createRequire(import.meta.url);
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const WIDGET_URI = "ui://visual-media-search/grid.html";
 
 // Hosts we are willing to fetch posters from (SSRF guard). Add new providers' CDNs here.
-const IMAGE_HOSTS = new Set([...anilist.ANILIST_IMAGE_HOSTS, "cdn.myanimelist.net"]);
+const IMAGE_HOSTS = new Set([...anilist.ANILIST_IMAGE_HOSTS, "cdn.myanimelist.net",
+  ...tvmaze.IMAGE_HOSTS, ...tmdb.IMAGE_HOSTS, ...openlibrary.IMAGE_HOSTS]);
 
 // ---------- widget HTML with the ext-apps bundle inlined (iframe CSP blocks CDNs) ----------
 const bundle = readFileSync(require.resolve("@modelcontextprotocol/ext-apps/app-with-deps"), "utf8")
@@ -59,14 +72,16 @@ const MAX_PAYLOAD = 120_000;
 
 function summaryForModel(cards, missing) {
   const lines = cards.map((c, i) => {
+    const u = { ep: "eps", ch: "ch", min: "min", pages: "pages" }[c.unit] ?? c.unit;
     const eps = c.total || c.released
-      ? ` | ${c.unit === "ep" ? "eps" : "ch"} ${c.released ?? "?"}/${c.total ?? "?"}`
+      ? ` | ${u} ${c.released != null ? `${c.released}/` : ""}${c.total ?? "?"}`
       : "";
     return `${i + 1}. ${c.title}${c.altTitle ? ` (${c.altTitle})` : ""} | ${c.year ?? "?"} ${c.season ?? ""} ${c.format ?? ""} | ${c.status}` +
-      ` | score ${c.score ?? "n/a"}${eps} | anilist:${c.id}${c.malId ? ` mal:${c.malId}` : ""}` +
+      ` | score ${c.score ?? "n/a"}/10${eps} | ${c.source}:${c.id}${c.malId ? ` mal:${c.malId}` : ""}` +
       (c.genres?.length ? ` | ${c.genres.slice(0, 4).join(", ")}` : "");
   });
-  let text = `Shown to the user as a poster grid (${cards.length} titles, data and posters from AniList):\n` + lines.join("\n");
+  const srcs = [...new Set(cards.map((c) => c.attribution))].join(", ") || "n/a";
+  let text = `Shown to the user as a poster grid (${cards.length} titles, data and posters from ${srcs}):\n` + lines.join("\n");
   if (missing?.length) text += `\nNot found: ${missing.join("; ")}`;
   return text;
 }
@@ -83,42 +98,45 @@ function buildResult(heading, cards, extra = {}) {
 }
 
 // ---------- MCP server ----------
-const KIND = z.enum(["anime", "manga", "manhwa", "manhua", "light_novel"]);
+const KIND = z.enum(["anime", "manga", "manhwa", "manhua", "light_novel", "movie", "series", "book"]);
 
 function createServer() {
-  const server = new McpServer({ name: "visual-media-search", version: "0.1.0" });
+  const server = new McpServer({ name: "visual-media-search", version: "0.2.0" });
 
   registerAppTool(server, "show_media_cards", {
     title: "Show media poster cards",
     description:
       "Display a hand-picked list of titles as an interactive poster grid in the chat " +
-      "(poster, title, year, score, episodes/chapters released vs total, synopsis, links to AniList and MyAnimeList). " +
-      "Use this AFTER you have chosen titles that match the user's criteria. Identify each item by AniList id, " +
-      "MyAnimeList id (malId) or exact title; prefer ids. Put a short reason in `note` (in the user's language) " +
+      "(poster, title, year, score, episodes/chapters released vs total, synopsis, links to the source page). " +
+      "Kinds and sources: anime/manga/manhwa/manhua/light_novel → AniList; movie → TMDB; series → TMDB or TVmaze; book → Open Library. " +
+      "Use this AFTER you have chosen titles that match the user's criteria. Identify each item by the source's id " +
+      "(AniList id, TMDB/TVmaze id, Open Library work id like OL893414W), MyAnimeList id (malId), IMDb id (imdbId, films/series) or exact title; prefer ids. Put a short reason in `note` (in the user's language) " +
       "explaining why the title fits — it is shown on the card.",
     annotations: { title: "Show media cards", readOnlyHint: true, openWorldHint: true },
     inputSchema: {
       heading: z.string().max(120).optional().describe("Grid heading, in the user's language"),
       kind: KIND.default("anime").describe("Media kind of all items"),
       items: z.array(z.object({
-        id: z.number().int().optional().describe("AniList id"),
-        malId: z.number().int().optional().describe("MyAnimeList id"),
+        id: z.union([z.number().int(), z.string()]).optional().describe("Source id (AniList/TMDB/TVmaze number, Open Library work id)"),
+        malId: z.number().int().optional().describe("MyAnimeList id (anime/manga kinds)"),
+        imdbId: z.string().optional().describe("IMDb id like tt0903747 (movie/series)"),
         title: z.string().optional().describe("Title to search if no id is known"),
         note: z.string().max(240).optional().describe("Why this title was picked"),
       })).min(1).max(40),
     },
     _meta: { ui: { resourceUri: WIDGET_URI } },
   }, async ({ heading, kind, items }) => {
-    const { cards, missing } = await anilist.resolve(items, kind);
+    const { cards, missing } = await providerFor(kind).resolve(items, kind);
     return buildResult(heading ?? "Подборка", cards, { missing });
   });
 
   registerAppTool(server, "search_media", {
     title: "Search media with posters",
     description:
-      "Search AniList for anime, manga, manhwa, manhua or light novels with filters and show results " +
-      "as an interactive poster grid in the chat. Supports text query, years, genres, tags (e.g. 'Isekai', " +
-      "'Reincarnation'), status, minimum score and minimum released episodes/chapters. " +
+      "Search for anime, manga, manhwa, manhua, light novels (AniList), movies (TMDB), series (TMDB or TVmaze) " +
+      "or books (Open Library) and show results as an interactive poster grid in the chat. Supports text query, " +
+      "years, genres, tags (AniList only, e.g. 'Isekai', 'Reincarnation'), status, minimum score (0–10) and minimum " +
+      "released episodes/chapters. TVmaze (series without TMDB key) needs a text query. " +
       "For curated recommendations, search first, choose the best fits yourself, then call show_media_cards.",
     annotations: { title: "Search media", readOnlyHint: true, openWorldHint: true },
     inputSchema: {
@@ -137,7 +155,7 @@ function createServer() {
     },
     _meta: { ui: { resourceUri: WIDGET_URI } },
   }, async (args) => {
-    const cards = await anilist.search(args);
+    const cards = await providerFor(args.kind).search(args);
     return buildResult(args.heading ?? (args.query ? `Поиск: ${args.query}` : "Результаты поиска"), cards);
   });
 
@@ -166,7 +184,7 @@ function createServer() {
         ui: {
           prefersBorder: true,
           // Fallback if inlined data URLs fail: allow posters straight from the providers' CDNs.
-          csp: { resourceDomains: [...IMAGE_HOSTS].map((h) => `https://${h}`) },
+          csp: { resourceDomains: [...[...IMAGE_HOSTS].map((h) => `https://${h}`), "https://*.archive.org"] },
         },
       },
     }],
