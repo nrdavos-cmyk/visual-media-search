@@ -53,6 +53,20 @@
   .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 4px; }
   .actions button { padding: 3px 7px; font-size: 11.5px; }
   .actions .primary { background: var(--accent); color: #fff; border-color: transparent; }
+  /* ---- list layout (default) ---- */
+  .grid.list { grid-template-columns: 1fr; gap: 10px; }
+  .grid.list .card { flex-direction: row; contain-intrinsic-size: 600px 190px; }
+  .grid.list .poster { width: 120px; flex: 0 0 120px; aspect-ratio: 2 / 3; align-self: flex-start; }
+  .grid.list .badge { font-size: 11px; padding: 1px 6px; top: 6px; }
+  .grid.list .badge.score { left: 6px; } .grid.list .badge.eps { right: 6px; }
+  .grid.list .badge.live { bottom: 6px; left: 6px; }
+  .grid.list .body { padding: 10px 12px; }
+  .grid.list .title { font-size: 15px; -webkit-line-clamp: 2; }
+  .grid.list .desc { -webkit-line-clamp: 3; font-size: 12.5px; }
+  .grid.list .actions { margin-top: 2px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; background: transparent; padding: 4px 8px; }
+  .seg button.on { background: var(--chip); color: var(--fg); font-weight: 600; }
   footer { margin-top: 10px; color: var(--muted); font-size: 11px; }
   footer a { color: inherit; cursor: pointer; text-decoration: underline; }
   .empty, .error { padding: 24px; text-align: center; color: var(--muted); }
@@ -64,6 +78,10 @@
   <header>
     <h1 id="heading">Загрузка…<span class="count" id="count"></span></h1>
     <div class="controls">
+      <span class="seg" id="layout">
+        <button data-l="list" title="Список">☰ Список</button>
+        <button data-l="grid" title="Сетка">▦ Сетка</button>
+      </span>
       <select id="sort" title="Сортировка">
         <option value="given">Порядок подборки</option>
         <option value="score">По оценке</option>
@@ -210,11 +228,26 @@ function payloadFrom(result) {
 
 $("sort").addEventListener("change", render);
 
+// Layout: list by default; the user's choice is remembered when the host allows storage.
+let layout = "list";
+try { layout = localStorage.getItem("vms-layout") || "list"; } catch {}
+function applyLayout() {
+  $("grid").classList.toggle("list", layout === "list");
+  document.querySelectorAll("#layout button").forEach((b) => b.classList.toggle("on", b.dataset.l === layout));
+}
+document.querySelectorAll("#layout button").forEach((b) => b.addEventListener("click", () => {
+  layout = b.dataset.l;
+  try { localStorage.setItem("vms-layout", layout); } catch {}
+  applyLayout();
+}));
+applyLayout();
+
 (async () => {
   app.ontoolresult = (result) => {
     const p = payloadFrom(result);
     if (!p) { $("grid").innerHTML = `<div class="error">Не удалось прочитать результат</div>`; return; }
     state = p;
+    if (p.layout === "grid" || p.layout === "list") { layout = p.layout; applyLayout(); }
     render();
   };
   app.onhostcontextchanged = applyHostContext;
