@@ -47,24 +47,42 @@ const widgetHtml = widgetTemplate.replace("/*__EXT_APPS_BUNDLE__*/", () => bundl
 const posterCache = new Map(); // url -> data URL
 const POSTER_CACHE_MAX = 500;
 
+const MAX_IMAGE_BYTES = 100_000; // base64 ≈ 133k chars — stays under the host's ~150k-char tool-result cap
+const UA = { "User-Agent": "VisualMediaSearch/0.2 (+https://github.com/nrdavos-cmyk/visual-media-search)" };
+
+async function fetchImage(url) {
+  const res = await fetch(url, { headers: UA, signal: AbortSignal.timeout(8000) });
+  if (!res.ok) return { err: `HTTP ${res.status}` };
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > MAX_IMAGE_BYTES) return { err: `too large (${buf.length} B)` };
+  const mime = res.headers.get("content-type") ?? "image/jpeg";
+  return { data: `data:${mime};base64,${buf.toString("base64")}` };
+}
+
+// Smaller variants to try when a poster is too big to inline.
+function smallerVariants(url) {
+  const out = [];
+  if (url.includes("/cover/large/")) out.push(url.replace("/cover/large/", "/cover/medium/"));
+  if (url.includes("/t/p/w342/")) out.push(url.replace("/t/p/w342/", "/t/p/w185/"));
+  if (url.includes("-L.jpg")) out.push(url.replace("-L.jpg", "-M.jpg"));
+  return out;
+}
+
 async function toDataUrl(url) {
-  if (posterCache.has(url)) return posterCache.get(url);
+  if (posterCache.has(url)) return { data: posterCache.get(url) };
   let host;
-  try { host = new URL(url).hostname; } catch { return null; }
-  if (!IMAGE_HOSTS.has(host)) return null;
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 85_000) return null; // keep each tool result well under the host's ~150k-char cap
-    const mime = res.headers.get("content-type") ?? "image/jpeg";
-    const dataUrl = `data:${mime};base64,${buf.toString("base64")}`;
-    if (posterCache.size >= POSTER_CACHE_MAX) posterCache.delete(posterCache.keys().next().value);
-    posterCache.set(url, dataUrl);
-    return dataUrl;
-  } catch {
-    return null;
+  try { host = new URL(url).hostname; } catch { return { err: "bad url" }; }
+  if (!IMAGE_HOSTS.has(host)) return { err: "host not allowed" };
+  let result;
+  for (const u of [url, ...smallerVariants(url)]) {
+    try { result = await fetchImage(u); } catch (e) { result = { err: String(e?.message ?? e) }; }
+    if (result.data) break;
   }
+  if (result.data) {
+    if (posterCache.size >= POSTER_CACHE_MAX) posterCache.delete(posterCache.keys().next().value);
+    posterCache.set(url, result.data);
+  }
+  return result;
 }
 
 // ---------- result shaping ----------
@@ -169,8 +187,9 @@ function createServer() {
     _meta: { ui: { resourceUri: WIDGET_URI, visibility: ["app"] } },
   }, async ({ urls }) => {
     const entries = await Promise.all(urls.map(async (u) => [u, await toDataUrl(u)]));
-    const images = Object.fromEntries(entries.filter(([, v]) => v));
-    return { content: [{ type: "text", text: `${Object.keys(images).length} posters` }], structuredContent: { images } };
+    const images = Object.fromEntries(entries.filter(([, r]) => r.data).map(([u, r]) => [u, r.data]));
+    const errors = Object.fromEntries(entries.filter(([, r]) => !r.data).map(([u, r]) => [u, r.err]));
+    return { content: [{ type: "text", text: `${Object.keys(images).length} posters` + (Object.keys(errors).length ? `; failed: ${JSON.stringify(errors)}` : "") }], structuredContent: { images } };
   });
 
   registerAppResource(server, "Media poster grid", WIDGET_URI, {
@@ -242,7 +261,7 @@ if (process.env.ENABLE_PREVIEW === "1") {
   });
   app.post("/preview-posters", async (req, res) => {
     const entries = await Promise.all(req.body.urls.map(async (u) => [u, await toDataUrl(u)]));
-    res.json({ images: Object.fromEntries(entries.filter(([, v]) => v)) });
+    res.json({ images: Object.fromEntries(entries.filter(([, r]) => r.data).map(([u, r]) => [u, r.data])) });
   });
 }
 
