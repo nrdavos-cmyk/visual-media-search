@@ -88,7 +88,7 @@ async function toDataUrl(url) {
 // ---------- result shaping ----------
 const MAX_PAYLOAD = 120_000;
 
-function summaryForModel(cards, missing) {
+function summaryForModel(cards, missing, shown = true) {
   const lines = cards.map((c, i) => {
     const u = { ep: "eps", ch: "ch", min: "min", pages: "pages" }[c.unit] ?? c.unit;
     const eps = c.total || c.released
@@ -99,16 +99,17 @@ function summaryForModel(cards, missing) {
       (c.genres?.length ? ` | ${c.genres.slice(0, 4).join(", ")}` : "");
   });
   const srcs = [...new Set(cards.map((c) => c.attribution))].join(", ") || "n/a";
-  let text = `Shown to the user as a poster grid (${cards.length} titles, data and posters from ${srcs}):\n` + lines.join("\n");
+  let text = (shown ? `Shown to the user as a poster grid (${cards.length} titles, data and posters from ${srcs}):\n`
+    : `Candidates (NOT shown to the user; ${cards.length} titles from ${srcs}). Pick the best and call show_media_cards:\n`) + lines.join("\n");
   if (missing?.length) text += `\nNot found: ${missing.join("; ")}`;
   return text;
 }
 
 function buildResult(heading, cards, extra = {}) {
-  let payload = { heading, cards, ...extra };
-  if (JSON.stringify(payload).length > MAX_PAYLOAD) {
-    payload.cards = cards.map((c) => ({ ...c, description: c.description.slice(0, 300) }));
-  }
+  // Keep cards light: long synopses are clipped (the full text is one click away on the source page).
+  const clip = (n) => cards.map((c) => ({ ...c, description: c.description.length > n ? c.description.slice(0, n).trimEnd() + "…" : c.description }));
+  let payload = { heading, cards: clip(500), ...extra };
+  if (JSON.stringify(payload).length > MAX_PAYLOAD) payload.cards = clip(200);
   return {
     content: [{ type: "text", text: summaryForModel(payload.cards, extra.missing) }],
     structuredContent: payload,
@@ -117,6 +118,21 @@ function buildResult(heading, cards, extra = {}) {
 
 // ---------- MCP server ----------
 const KIND = z.enum(["anime", "manga", "manhwa", "manhua", "light_novel", "movie", "series", "book"]);
+
+const SEARCH_SHAPE = {
+  query: z.string().optional().describe("Free-text title search"),
+  kind: KIND.default("anime"),
+  yearFrom: z.number().int().optional(),
+  yearTo: z.number().int().optional(),
+  genres: z.array(z.string()).optional().describe("AniList genres, e.g. Action, Fantasy, Romance"),
+  tags: z.array(z.string()).optional().describe("AniList tags, e.g. Isekai, Reincarnation, Revenge"),
+  statuses: z.array(z.enum(["FINISHED", "RELEASING", "NOT_YET_RELEASED", "CANCELLED", "HIATUS"])).optional(),
+  minScore: z.number().min(0).max(10).optional().describe("Minimum score on a 0–10 scale"),
+  minReleased: z.number().int().optional().describe("Minimum episodes (anime) or chapters already released"),
+  sort: z.enum(["popularity", "score", "trending", "newest", "relevance"]).optional(),
+  limit: z.number().int().min(1).max(40).default(20),
+  heading: z.string().max(120).optional(),
+};
 
 function createServer() {
   const server = new McpServer({ name: "visual-media-search", version: "0.2.0" });
@@ -129,7 +145,8 @@ function createServer() {
       "Kinds and sources: anime/manga/manhwa/manhua/light_novel → AniList; movie → TMDB; series → TMDB or TVmaze; book → Open Library. " +
       "Use this AFTER you have chosen titles that match the user's criteria. Identify each item by the source's id " +
       "(AniList id, TMDB/TVmaze id, Open Library work id like OL893414W), MyAnimeList id (malId), IMDb id (imdbId, films/series) or exact title; prefer ids. Put a short reason in `note` (in the user's language) " +
-      "explaining why the title fits — it is shown on the card.",
+      "explaining why the title fits — it is shown on the card. Prefer a single call per answer (group sections into one grid) " +
+      "— several grids in one reply are heavy on phones.",
     annotations: { title: "Show media cards", readOnlyHint: true, openWorldHint: true },
     inputSchema: {
       heading: z.string().max(120).optional().describe("Grid heading, in the user's language"),
@@ -155,26 +172,28 @@ function createServer() {
       "or books (Open Library) and show results as an interactive poster grid in the chat. Supports text query, " +
       "years, genres, tags (AniList only, e.g. 'Isekai', 'Reincarnation'), status, minimum score (0–10) and minimum " +
       "released episodes/chapters. TVmaze (series without TMDB key) needs a text query. " +
-      "For curated recommendations, search first, choose the best fits yourself, then call show_media_cards.",
+      "Renders a widget — use it only when the user wants the raw search results. For curated recommendations use " +
+      "find_media (text only) to explore, then call show_media_cards ONCE with your picks (one grid per answer).",
     annotations: { title: "Search media", readOnlyHint: true, openWorldHint: true },
-    inputSchema: {
-      query: z.string().optional().describe("Free-text title search"),
-      kind: KIND.default("anime"),
-      yearFrom: z.number().int().optional(),
-      yearTo: z.number().int().optional(),
-      genres: z.array(z.string()).optional().describe("AniList genres, e.g. Action, Fantasy, Romance"),
-      tags: z.array(z.string()).optional().describe("AniList tags, e.g. Isekai, Reincarnation, Revenge"),
-      statuses: z.array(z.enum(["FINISHED", "RELEASING", "NOT_YET_RELEASED", "CANCELLED", "HIATUS"])).optional(),
-      minScore: z.number().min(0).max(10).optional().describe("Minimum score on a 0–10 scale"),
-      minReleased: z.number().int().optional().describe("Minimum episodes (anime) or chapters already released"),
-      sort: z.enum(["popularity", "score", "trending", "newest", "relevance"]).optional(),
-      limit: z.number().int().min(1).max(40).default(20),
-      heading: z.string().max(120).optional(),
-    },
+    inputSchema: SEARCH_SHAPE,
     _meta: { ui: { resourceUri: WIDGET_URI } },
   }, async (args) => {
     const cards = await providerFor(args.kind).search(args);
     return buildResult(args.heading ?? (args.query ? `Поиск: ${args.query}` : "Результаты поиска"), cards);
+  });
+
+  // Text-only exploration: no widget, so Claude can research before showing ONE curated grid.
+  server.registerTool("find_media", {
+    title: "Find media (text only)",
+    description:
+      "Same filters as search_media but returns a compact text list and shows NOTHING to the user. " +
+      "Use this to explore candidates before picking titles for show_media_cards. Prefer this over search_media " +
+      "whenever you will curate results yourself — every search_media call renders a heavy widget.",
+    annotations: { title: "Find media", readOnlyHint: true, openWorldHint: true },
+    inputSchema: SEARCH_SHAPE,
+  }, async (args) => {
+    const cards = await providerFor(args.kind).search(args);
+    return { content: [{ type: "text", text: summaryForModel(cards, null, false) }] };
   });
 
   // Widget-only helper: posters are fetched server-side and returned as data: URLs,

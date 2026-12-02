@@ -15,6 +15,7 @@
     --good: #6fcf97; --mid: #f2c94c; --low: #f08a7e;
   }
   * { box-sizing: border-box; }
+  html, body { overflow: hidden; } /* no scrollbar → no width jitter → no auto-resize loop */
   body { margin: 0; background: var(--bg); color: var(--fg);
     font: 14px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   .wrap { padding: 12px; }
@@ -27,15 +28,15 @@
   button:hover, select:hover { border-color: var(--accent); }
   .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
-    display: flex; flex-direction: column; transition: transform .12s ease, box-shadow .12s ease; }
-  .card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0,0,0,.12); }
+    display: flex; flex-direction: column; content-visibility: auto; contain-intrinsic-size: 168px 420px; }
+  @media (hover: hover) { .card:hover { border-color: var(--accent); } }
   .poster { position: relative; aspect-ratio: 2 / 3; background: var(--chip); cursor: pointer; overflow: hidden; }
-  .poster img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity .25s; }
-  .poster img.loaded { opacity: 1; }
+  .poster img { width: 100%; height: 100%; object-fit: cover; display: block; visibility: hidden; }
+  .poster img.loaded { visibility: visible; }
   .poster .ph { position: absolute; inset: 0; display: grid; place-items: center; padding: 10px; text-align: center;
     color: var(--muted); font-size: 12px; }
   .badge { position: absolute; top: 8px; font-size: 12px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
-    background: rgba(0,0,0,.72); color: #fff; backdrop-filter: blur(4px); }
+    background: rgba(0,0,0,.78); color: #fff; }
   .badge.score { left: 8px; } .badge.eps { right: 8px; font-weight: 500; }
   .badge.live { bottom: 8px; top: auto; left: 8px; background: #c0392b; }
   .body { padding: 9px 10px 10px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
@@ -136,7 +137,7 @@ function render() {
     el.innerHTML = `
       <div class="poster" title="Открыть ${esc(c.links?.[0]?.label ?? "")}">
         <div class="ph">${esc(c.title)}</div>
-        <img alt="${esc(c.title)}" referrerpolicy="no-referrer" />
+        <img alt="${esc(c.title)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" width="230" height="345" />
         ${c.score != null ? `<span class="badge score">★ ${c.score.toFixed(1)}</span>` : ""}
         ${units ? `<span class="badge eps">${esc(units)}</span>` : ""}
         ${c.status === "RELEASING" ? `<span class="badge live">выходит</span>` : ""}
@@ -161,9 +162,11 @@ function render() {
     }));
     el.querySelector(".desc")?.addEventListener("click", (e) => e.currentTarget.classList.toggle("open"));
     const img = el.querySelector("img");
-    img.dataset.src = c.poster || "";
     img.addEventListener("load", () => { img.classList.add("loaded"); img.previousElementSibling.style.display = "none"; });
-    if (posters.get(c.poster)) img.src = posters.get(c.poster);
+    if (c.poster) {
+      img.addEventListener("error", () => fallbackPoster(img, c.poster), { once: true });
+      img.src = posters.get(c.poster) || c.poster;
+    }
     grid.append(el);
   }
   const srcs = [...new Set(cards.map((c) => c.source))].map((s) => SOURCES[s] ?? { name: s });
@@ -172,32 +175,30 @@ function render() {
     srcs.filter((s) => s.note).map((s) => ` ${esc(s.note)}.`).join("") +
     (missing?.length ? `<br>Не найдено: ${esc(missing.join("; "))}` : "");
   $("footer").querySelectorAll("[data-src]").forEach((a) => a.addEventListener("click", () => open(srcs[+a.dataset.src].url)));
-  loadPosters();
 }
 
 function open(url) { if (url) app.openLink({ url }).catch(() => {}); }
 
-async function loadPosters() {
-  const need = [...new Set(state.cards.map((c) => c.poster).filter((u) => u && !posters.has(u)))];
-  need.forEach((u) => posters.set(u, null));
-  const apply = (u) => {
-    for (const img of document.querySelectorAll("img[data-src]")) {
-      // data: URL from the server; if that failed, fall back to the CDN (allowed via CSP resourceDomains).
-      if (img.dataset.src === u) img.src = posters.get(u) || u;
-    }
-  };
-  let next = 0;
-  const worker = async () => {
-    while (next < need.length) {
-      const u = need[next++];
+// Direct CDN load failed (CSP / referrer / network): ask the server for an inlined data: URL, one at a time.
+const queue = [];
+let busy = false;
+function fallbackPoster(img, url) { queue.push([img, url]); pump(); }
+async function pump() {
+  if (busy) return;
+  busy = true;
+  while (queue.length) {
+    const [img, url] = queue.shift();
+    let data = posters.get(url);
+    if (data === undefined) {
       try {
-        const r = await app.callServerTool({ name: "get_posters", arguments: { urls: [u] } });
-        posters.set(u, r?.structuredContent?.images?.[u] || "");
-      } catch { posters.set(u, ""); }
-      apply(u);
+        const r = await app.callServerTool({ name: "get_posters", arguments: { urls: [url] } });
+        data = r?.structuredContent?.images?.[url] || "";
+      } catch { data = ""; }
+      posters.set(url, data);
     }
-  };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+    if (data) img.src = data;
+  }
+  busy = false;
 }
 
 function payloadFrom(result) {
