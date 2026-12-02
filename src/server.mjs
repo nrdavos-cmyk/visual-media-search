@@ -172,8 +172,9 @@ function createServer() {
       "or books (Open Library) and show results as an interactive poster grid in the chat. Supports text query, " +
       "years, genres, tags (AniList only, e.g. 'Isekai', 'Reincarnation'), status, minimum score (0–10) and minimum " +
       "released episodes/chapters. TVmaze (series without TMDB key) needs a text query. " +
-      "Renders a widget — use it only when the user wants the raw search results. For curated recommendations use " +
-      "find_media (text only) to explore, then call show_media_cards ONCE with your picks (one grid per answer).",
+      "Renders a heavy widget on every call, even with 0 results. Do NOT use it to explore or to try keywords — use " +
+      "find_media for that. Call it only when the user explicitly wants raw search results. For recommendations: " +
+      "find_media (as many times as needed) → show_media_cards ONCE with your picks.",
     annotations: { title: "Search media", readOnlyHint: true, openWorldHint: true },
     inputSchema: SEARCH_SHAPE,
     _meta: { ui: { resourceUri: WIDGET_URI } },
@@ -186,7 +187,9 @@ function createServer() {
   server.registerTool("find_media", {
     title: "Find media (text only)",
     description:
-      "Same filters as search_media but returns a compact text list and shows NOTHING to the user. " +
+      "Default research tool. Same filters as search_media but returns a compact text list and shows NOTHING to the user. " +
+      "Plot premises like 'hero kicked out of the party' have no tag: search title words (e.g. 'Party', 'Tsuihou', " +
+      "'Exiled', 'Banished') and use your own knowledge, then verify ids here. " +
       "Use this to explore candidates before picking titles for show_media_cards. Prefer this over search_media " +
       "whenever you will curate results yourself — every search_media call renders a heavy widget.",
     annotations: { title: "Find media", readOnlyHint: true, openWorldHint: true },

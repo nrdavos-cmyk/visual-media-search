@@ -170,6 +170,7 @@ function render() {
     grid.append(el);
   }
   const srcs = [...new Set(cards.map((c) => c.source))].map((s) => SOURCES[s] ?? { name: s });
+  if (!srcs.length) { $("footer").innerHTML = missing?.length ? `Не найдено: ${esc(missing.join("; "))}` : ""; return; }
   $("footer").innerHTML = `Данные и постеры: ${srcs.map((s, i) => `<a data-src="${i}">${esc(s.name)}</a>`).join(", ")}. ` +
     `Постеры © их правообладатели; показаны для ознакомления со ссылкой на источник.` +
     srcs.filter((s) => s.note).map((s) => ` ${esc(s.note)}.`).join("") +
