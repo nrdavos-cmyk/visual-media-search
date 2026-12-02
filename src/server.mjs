@@ -116,6 +116,11 @@ function buildResult(heading, cards, extra = {}) {
   };
 }
 
+// ---------- shared: resolve a hand-picked list ----------
+async function resolveList(kind, items) {
+  return providerFor(kind).resolve(items, kind);
+}
+
 // ---------- MCP server ----------
 const KIND = z.enum(["anime", "manga", "manhwa", "manhua", "light_novel", "movie", "series", "book"]);
 
@@ -161,7 +166,7 @@ function createServer() {
     },
     _meta: { ui: { resourceUri: WIDGET_URI } },
   }, async ({ heading, kind, items }) => {
-    const { cards, missing } = await providerFor(kind).resolve(items, kind);
+    const { cards, missing } = await resolveList(kind, items);
     return buildResult(heading ?? "Подборка", cards, { missing });
   });
 
@@ -265,6 +270,38 @@ app.post("/mcp", auth, async (req, res) => {
 });
 app.get("/mcp", (_req, res) => res.status(405).set("Allow", "POST").send("Method Not Allowed"));
 app.delete("/mcp", (_req, res) => res.status(405).set("Allow", "POST").send("Method Not Allowed"));
+
+// Public page with the same list UI, for hosts that can't render MCP Apps (e.g. agent mode):
+// Claude opens /view?d=<base64url JSON {heading, kind, items}> in a browser pane.
+function pageShim(payload) {
+  return `globalThis.__VMS_PAGE=true;globalThis.ExtApps={applyHostStyleVariables:()=>{},App:class{
+    constructor(){} async connect(){setTimeout(()=>this.ontoolresult?.({content:[],structuredContent:${payload}}),0)}
+    getHostContext(){return{theme:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}}
+    sendMessage(){} updateModelContext(){}
+    async callServerTool({arguments:a}){const r=await fetch("/posters",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(a)});return {structuredContent:await r.json()}}
+    openLink({url}){window.open(url,"_blank","noopener")} }};`;
+}
+const pageCss = `<style>html,body{overflow:auto!important;background:Canvas}body{max-width:980px;margin:0 auto}</style>`;
+
+app.get("/view", async (req, res) => {
+  try {
+    const spec = JSON.parse(Buffer.from(String(req.query.d ?? ""), "base64url").toString("utf8"));
+    const kind = KIND.parse(spec.kind ?? "anime");
+    const items = (spec.items ?? []).slice(0, 40);
+    const { cards, missing } = await resolveList(kind, items);
+    const payload = JSON.stringify({ heading: spec.heading ?? "Подборка", cards, missing }).replace(/</g, "\\u003c");
+    const html = widgetTemplate.replace("/*__EXT_APPS_BUNDLE__*/", () => pageShim(payload))
+      .replace("</head>", `<title>${(spec.heading ?? "Подборка").replace(/[<>&]/g, "")}</title>${pageCss}</head>`);
+    res.type("html").send(html);
+  } catch (e) {
+    res.status(400).type("text").send("Bad request: " + e.message);
+  }
+});
+app.post("/posters", async (req, res) => {
+  const urls = (req.body?.urls ?? []).slice(0, 2);
+  const entries = await Promise.all(urls.map(async (u) => [u, await toDataUrl(u)]));
+  res.json({ images: Object.fromEntries(entries.filter(([, r]) => r.data).map(([u, r]) => [u, r.data])) });
+});
 
 // Dev-only preview: renders the widget in a normal browser with a fake host shim.
 if (process.env.ENABLE_PREVIEW === "1") {

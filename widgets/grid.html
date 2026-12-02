@@ -169,12 +169,12 @@ function render() {
         ${c.genres?.length ? `<div class="genres">${c.genres.slice(0, 4).map((g) => `<span>${esc(g)}</span>`).join("")}</div>` : ""}
         <div class="actions">
           ${(c.links ?? []).map((l, i) => `<button data-link="${i}" ${i === 0 ? 'class="primary"' : ""} title="${esc(l.url)}">${esc(l.label === "MyAnimeList" ? "MAL" : l.label)} ↗</button>`).join("")}
-          <button data-ask title="Спросить Claude про этот тайтл">💬</button>
+          ${globalThis.__VMS_PAGE ? "" : `<button data-ask title="Спросить Claude про этот тайтл">💬</button>`}
         </div>
       </div>`;
     el.querySelector(".poster").addEventListener("click", () => open(c.links?.[0]?.url));
     el.querySelectorAll("[data-link]").forEach((b) => b.addEventListener("click", () => open(c.links[+b.dataset.link].url)));
-    el.querySelector("[data-ask]").addEventListener("click", () => app.sendMessage({
+    el.querySelector("[data-ask]")?.addEventListener("click", () => app.sendMessage({
       role: "user",
       content: [{ type: "text", text: `Расскажи подробнее про «${c.title}» (${c.source}:${c.id}) — стоит ли смотреть, на что похоже?` }],
     }));
