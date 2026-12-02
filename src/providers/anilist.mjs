@@ -2,6 +2,8 @@
 // Covers anime, manga, manhwa (KR), manhua (CN) and light novels.
 // Terms: free non-commercial use, no hoarding / mass collection.
 
+import * as shikimori from "./shikimori.mjs";
+
 const ENDPOINT = "https://graphql.anilist.co";
 
 export const ANILIST_IMAGE_HOSTS = ["s4.anilist.co", "img.anili.st"];
@@ -112,6 +114,12 @@ export function toCard(m, note) {
 
 export async function search(opts) {
   const kind = KINDS[opts.kind ?? "anime"] ?? KINDS.anime;
+  let malOrder = null;
+  if (shikimori.hasCyrillic(opts.query)) {
+    malOrder = await shikimori.searchIds(opts.query, opts.kind ?? "anime", opts.limit ?? 20);
+    if (!malOrder.length) return [];
+    opts = { ...opts, query: undefined };
+  }
   const vars = {
     page: 1,
     perPage: Math.min(Math.max(opts.limit ?? 20, 1), 40),
@@ -126,25 +134,27 @@ export async function search(opts) {
     startDate_greater: opts.yearFrom ? opts.yearFrom * 10000 : undefined,
     startDate_lesser: opts.yearTo ? (opts.yearTo + 1) * 10000 : undefined,
     averageScore_greater: opts.minScore ? Math.round(opts.minScore * 10) - 1 : undefined,
+    idMal_in: malOrder ?? undefined,
     sort: [opts.query && !opts.sort ? "SEARCH_MATCH" : SORTS[opts.sort ?? "popularity"] ?? "POPULARITY_DESC"],
     isAdult: false,
   };
   const query = `query ($page:Int,$perPage:Int,$search:String,$type:MediaType,$countryOfOrigin:CountryCode,
     $format_in:[MediaFormat],$format_not_in:[MediaFormat],$genre_in:[String],$tag_in:[String],
     $status_in:[MediaStatus],$startDate_greater:FuzzyDateInt,$startDate_lesser:FuzzyDateInt,
-    $averageScore_greater:Int,$sort:[MediaSort],$isAdult:Boolean) {
+    $averageScore_greater:Int,$sort:[MediaSort],$isAdult:Boolean,$idMal_in:[Int]) {
     Page(page:$page, perPage:$perPage) {
       media(search:$search, type:$type, countryOfOrigin:$countryOfOrigin, format_in:$format_in,
         format_not_in:$format_not_in, genre_in:$genre_in, tag_in:$tag_in, status_in:$status_in,
         startDate_greater:$startDate_greater, startDate_lesser:$startDate_lesser,
-        averageScore_greater:$averageScore_greater, sort:$sort, isAdult:$isAdult) { ${MEDIA_FIELDS} }
+        averageScore_greater:$averageScore_greater, sort:$sort, isAdult:$isAdult, idMal_in:$idMal_in) { ${MEDIA_FIELDS} }
     }
   }`;
   for (const k of Object.keys(vars)) if (vars[k] === undefined) delete vars[k];
   const data = await gql(query, vars);
   let cards = (data.Page?.media ?? []).map((m) => toCard(m));
+  if (malOrder && !opts.sort) cards.sort((a, b) => malOrder.indexOf(a.malId) - malOrder.indexOf(b.malId));
   if (opts.minReleased) cards = cards.filter((c) => (c.released ?? 0) >= opts.minReleased);
-  return cards;
+  return shikimori.enrich(cards);
 }
 
 // Resolve a hand-picked list: each item by AniList id, MAL id, or title search.
@@ -152,6 +162,11 @@ export async function search(opts) {
 // throughout because a single-Media miss makes AniList null out the whole response.
 export async function resolve(items, kindName = "anime") {
   const kind = KINDS[kindName] ?? KINDS.anime;
+  items = await Promise.all(items.map(async (it) => {
+    if (it.id || it.malId || !shikimori.hasCyrillic(it.title)) return it;
+    const [malId] = await shikimori.searchIds(it.title, kindName, 1).catch(() => []);
+    return malId ? { ...it, malId } : it;
+  }));
   const ids = items.filter((it) => it.id).map((it) => it.id);
   const malIds = items.filter((it) => !it.id && it.malId).map((it) => it.malId);
   const parts = [];
@@ -182,5 +197,5 @@ export async function resolve(items, kindName = "anime") {
     if (m && !m.isAdult) cards.push(toCard(m, it.note));
     else missing.push(it.title ?? `${it.id ? "anilist" : "mal"} ${it.id ?? it.malId}`);
   });
-  return { cards, missing };
+  return { cards: await shikimori.enrich(cards), missing };
 }

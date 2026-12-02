@@ -120,7 +120,7 @@ function buildResult(heading, cards, extra = {}) {
 const KIND = z.enum(["anime", "manga", "manhwa", "manhua", "light_novel", "movie", "series", "book"]);
 
 const SEARCH_SHAPE = {
-  query: z.string().optional().describe("Free-text title search"),
+  query: z.string().optional().describe("Title search; Russian titles work for anime/manga kinds (via Shikimori)"),
   kind: KIND.default("anime"),
   yearFrom: z.number().int().optional(),
   yearTo: z.number().int().optional(),
@@ -155,7 +155,7 @@ function createServer() {
         id: z.union([z.number().int(), z.string()]).optional().describe("Source id (AniList/TMDB/TVmaze number, Open Library work id)"),
         malId: z.number().int().optional().describe("MyAnimeList id (anime/manga kinds)"),
         imdbId: z.string().optional().describe("IMDb id like tt0903747 (movie/series)"),
-        title: z.string().optional().describe("Title to search if no id is known"),
+        title: z.string().optional().describe("Title to search if no id is known (Russian or English)"),
         note: z.string().max(240).optional().describe("Why this title was picked"),
       })).min(1).max(40),
     },

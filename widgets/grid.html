@@ -192,7 +192,9 @@ function render() {
   $("footer").innerHTML = `Данные и постеры: ${srcs.map((s, i) => `<a data-src="${i}">${esc(s.name)}</a>`).join(", ")}. ` +
     `Постеры © их правообладатели; показаны для ознакомления со ссылкой на источник.` +
     srcs.filter((s) => s.note).map((s) => ` ${esc(s.note)}.`).join("") +
+    (cards.some((c) => c.links?.some((l) => l.label === "Shikimori")) ? ` Русские названия и описания: <a data-shiki>Shikimori</a>.` : "") +
     (missing?.length ? `<br>Не найдено: ${esc(missing.join("; "))}` : "");
+  $("footer").querySelector("[data-shiki]")?.addEventListener("click", () => open("https://shikimori.io"));
   $("footer").querySelectorAll("[data-src]").forEach((a) => a.addEventListener("click", () => open(srcs[+a.dataset.src].url)));
 }
 
